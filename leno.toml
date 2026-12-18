@@ -1,0 +1,9 @@
+[package]
+name = "Screenshot"
+version = "0.1.0"
+description = "Leno QQ 风格截图工具（LenoIDE · .ui 布局：说明/退出弹窗；全屏选区仍自绘）"
+authors = ""
+license = "Apache-2.0"
+
+[requires]
+LenoSDL3 = ">=0.1.0"

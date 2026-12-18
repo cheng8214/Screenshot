@@ -1,0 +1,78 @@
+{
+  "title": "Leno 截图工具 · 使用说明",
+  "w": 580,
+  "h": 308,
+  "bg": "#F7F8FA",
+  "resizable": false,
+  "children": [
+    {
+      "id": "bgCard",
+      "type": "Panel",
+      "x": 0,
+      "y": 0,
+      "w": 580,
+      "h": 244,
+      "bg_color": "#FFFFFF",
+      "radius": 0,
+      "border": false
+    },
+    {
+      "id": "lblTitle",
+      "type": "Label",
+      "x": 28,
+      "y": 22,
+      "w": 520,
+      "h": 32,
+      "text": "Leno 截图工具",
+      "font_size": 20,
+      "font_style": 0,
+      "text_color": "#111827"
+    },
+    {
+      "id": "lblIntro",
+      "type": "Label",
+      "x": 28,
+      "y": 70,
+      "w": 323,
+      "h": 126,
+      "text": "Ctrl+Shift+S 开始截图，框选后弹出图标工具栏\n箭头/画笔/文字/矩形/椭圆/直线/马赛克/荧光笔\n撤销/重做/保存/复制/退出都在工具栏，悬停看提示\nCtrl+Z 撤销 / Ctrl+Y 重做 / Ctrl+S 保存 / Ctrl+C 复制\n选区四角可拖动缩放；双击文字可编辑\nEsc 结束本次截图（有选区自动保存）\nCtrl+Shift+Q 退出程序",
+      "font_size": 13,
+      "text_color": "#4B5563",
+      "wrap": true,
+      "wrap_w": 524
+    },
+    {
+      "id": "btnCancel",
+      "type": "Button",
+      "x": 300,
+      "y": 260,
+      "w": 120,
+      "h": 38,
+      "text": "关闭",
+      "font_size": 14,
+      "radius": 9,
+      "bg_color": "#F3F5FA",
+      "text_color": "#4B5563",
+      "hover_color": "#E9EDF5",
+      "border_color": "#DFE4EE",
+      "on": {
+        "click": "on_cancel"
+      }
+    },
+    {
+      "id": "btnOk",
+      "type": "Button",
+      "x": 432,
+      "y": 260,
+      "w": 120,
+      "h": 38,
+      "text": "确定",
+      "font_size": 14,
+      "radius": 9,
+      "style": "primary",
+      "on": {
+        "click": "on_ok"
+      }
+    }
+  ]
+}

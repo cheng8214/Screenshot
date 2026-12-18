@@ -1,0 +1,17 @@
+# Leno 编译缓存
+.lenocache/
+**/.lenocache/
+.lenocache_lsp/
+**/.lenocache_lsp/
+
+# 打包产物（源码改动后重新 leno -p 打包即可）
+dist/
+*.exe
+*.lenb
+
+# 系统 / 临时文件
+Thumbs.db
+desktop.ini
+.DS_Store
+*.tmp
+*.log

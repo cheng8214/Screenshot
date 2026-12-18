@@ -1,0 +1,10 @@
+{
+  "kind": "lenoide.workspace",
+  "version": 1,
+  "name": "Screenshot",
+  "entry": "screenshot_hotkey.leno",
+  "windows": [
+    "ui/intro.ui",
+    "ui/exit.ui"
+  ]
+}

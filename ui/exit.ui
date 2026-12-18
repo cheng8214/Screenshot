@@ -1,0 +1,78 @@
+{
+  "title": "退出截图工具",
+  "w": 460,
+  "h": 168,
+  "bg": "#F7F8FA",
+  "resizable": false,
+  "children": [
+    {
+      "id": "bgCard",
+      "type": "Panel",
+      "x": 0,
+      "y": 0,
+      "w": 460,
+      "h": 120,
+      "bg_color": "#FFFFFF",
+      "radius": 0,
+      "border": false
+    },
+    {
+      "id": "lblTitle",
+      "type": "Label",
+      "x": 26,
+      "y": 22,
+      "w": 408,
+      "h": 30,
+      "text": "确定要退出 Leno 截图工具吗？",
+      "font_size": 16,
+      "font_style": 1,
+      "text_color": "#111827"
+    },
+    {
+      "id": "lblBody",
+      "type": "Label",
+      "x": 26,
+      "y": 62,
+      "w": 321,
+      "h": 18,
+      "text": "退出后 Ctrl+Shift+S 将不再响应，需要重新启动程序。",
+      "font_size": 13,
+      "text_color": "#6B7280",
+      "wrap": true,
+      "wrap_w": 408
+    },
+    {
+      "id": "btnCancel",
+      "type": "Button",
+      "x": 200,
+      "y": 127,
+      "w": 110,
+      "h": 38,
+      "text": "取消",
+      "font_size": 14,
+      "radius": 9,
+      "bg_color": "#F3F5FA",
+      "text_color": "#4B5563",
+      "hover_color": "#E9EDF5",
+      "border_color": "#DFE4EE",
+      "on": {
+        "click": "on_cancel"
+      }
+    },
+    {
+      "id": "btnOk",
+      "type": "Button",
+      "x": 322,
+      "y": 127,
+      "w": 110,
+      "h": 38,
+      "text": "确定退出",
+      "font_size": 14,
+      "radius": 9,
+      "style": "danger",
+      "on": {
+        "click": "on_ok"
+      }
+    }
+  ]
+}

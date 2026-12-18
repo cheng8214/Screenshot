@@ -1,0 +1,5 @@
+# 由 LenoIDE 生成：单文件打包时内嵌 .ui 弹窗布局
+[pack]
+onefile = true
+resources = ["ui/**/*.ui"]
+
