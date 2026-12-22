@@ -366,7 +366,12 @@ func doScreenshot() {
                 if ev.scancode() == Scancode.Z { _undo(); SDL3.markFrameRedraw() }
                 else if ev.scancode() == Scancode.Y { _redo(); SDL3.markFrameRedraw() }
                 else if ev.scancode() == Scancode.C {
-                    if hasSel() { _doCopy(fontList); _hint = "已复制到剪贴板"; SDL3.markFrameRedraw() }
+                    if hasSel() {
+                        _doCopy(fontList); _hint = "已复制到剪贴板";
+                        // ★ 2026-12-22：复制完即退出截图（与 Ctrl+Shift+Q 行为一致）
+                        _saveReq = false; _tbShow = false
+                        return false
+                    }
                 }
                 else if ev.scancode() == Scancode.S {
                     if hasSel() { _doSave(fontList); _hint = "已保存到桌面"; SDL3.markFrameRedraw() }
