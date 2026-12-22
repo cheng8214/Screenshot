@@ -21,7 +21,7 @@ import Sys
 import "Win32" as Win32
 import "SDL3" as SDL3
 import "screenshot_draw.leno" as draw
-use SDL3.(Event, Renderer, Scancode, WindowFlag, MouseButton, Font, SDL_SurfaceInfo, SDL_Rect, sdl3_ttf)
+use SDL3.(Event, Renderer, Scancode, WindowFlag, MouseButton, Font, SDL_SurfaceInfo, SDL_Rect, sdl3_ttf, Window)
 // 纯绘制逻辑已拆到 screenshot_draw.leno；这里只保留状态/事件/交互 ✓
 use draw.(_iconLine, _drawToolIcon, _thickLineRender, _mosaicColorAt,
           _setPixelBuf, _drawLineOnBuf, _fillRectBuf, _blendPixelBuf, _blendLineBuf,
@@ -60,6 +60,11 @@ Array[string] _sizeNames = ["14", "18", "24", "32"]
 Ptr[u8] _pixels = null; var _sw = 0; var _sh = 0
 Ptr[u8] _magTex = null  // 放大镜纹理（跨帧复用）
 Ptr[u8] _magBuf = null  // 放大镜像素缓冲（原来每帧 malloc/free，改成跨帧复用 ✓）
+// ★ 2026-12-22：文件保存对话框异步回调结果
+var _saveDialogActive = false
+string _saveDialogPath = ""
+Ptr[u8] _pendingCrop = null   // 等待保存的裁剪像素
+int _pendingW = 0; int _pendingH = 0; int _pendingDp = 0
 float _mx = 0.0; float _my = 0.0
 float _sx = 0.0; float _sy = 0.0; float _ex = 0.0; float _ey = 0.0
 var _selDone = false    // 选区是否完成
@@ -109,6 +114,12 @@ float _dragOffX = 0.0; float _dragOffY = 0.0  // 拖拽时鼠标相对文字原�
 int _lastClickTime = -9999     // 上次点击时间（双击检测）
 int _lastClickIdx = -1         // 上次点击的标注索引
 int _editAnnoIdx = -1          // 正在编辑的标注索引（渲染时跳过，ESC取消时保留，确认时删除）
+int _selectedAnno = -1         // 当前选中的标注索引（单击选中后显示虚线框，Delete 键删除）
+// 文字大小调整（拖拽右下角手柄）
+var _resizingText = false     // 是否正在拖拽调整文字大小
+int _resizeTextIdx = -1       // 正在调整大小的文字标注索引
+float _resizeStartDist = 0.0  // 拖拽起始时鼠标到文字中心的距离
+int _resizeStartSize = 0      // 拖拽起始时的字号
 
 // ==== 标注项结构 ====
 struct AnnoItem {
@@ -143,6 +154,8 @@ func resetSel() {
     _texting = false; _textStr = ""
     _leftDown = false; _drawing = false
     _hoverAnno = -1; _dragAnno = -1; _editAnnoIdx = -1
+    _selectedAnno = -1
+    _resizingText = false; _resizeTextIdx = -1
     _resizing = false; _rsCorner = -1
     _undoStack.clear(); _redoStack.clear()
 }
@@ -311,8 +324,9 @@ func doScreenshot() {
             if ev.isQuit() or ev.isWindowClose() { _saveReq = true; return false }
             if ev.isKeyDown() and ev.scancode() == Scancode.ESCAPE {
                 if _texting { _texting = false; _textStr = ""; _editAnnoIdx = -1; SDL3.stopTextInput(win.getHandle()); SDL3.markFrameRedraw(); return true }
-                _saveReq = true
-                return false
+                // ★ 2026-12-22：Esc 也弹出确认框，与 Ctrl+Shift+Q / 工具栏退出按钮行为一致
+                if _runUiDialog("ui/exit.ui") == "ok" { return false }
+                return true
             }
 
             // 文字输入模式下：处理键盘和文本输入事件
@@ -374,7 +388,17 @@ func doScreenshot() {
                     }
                 }
                 else if ev.scancode() == Scancode.S {
-                    if hasSel() { _doSave(fontList); _hint = "已保存到桌面"; SDL3.markFrameRedraw() }
+                    if hasSel() { _doSave(fontList, win); _hint = "选择保存位置"; SDL3.markFrameRedraw() }
+                }
+            }
+            // Delete 键：删除选中的标注（文字/图形标注通用）
+            if ev.isKeyDown() and ev.scancode() == Scancode.DELETE {
+                if _selectedAnno >= 0 and _selectedAnno < _annos.len() {
+                    _pushUndo()
+                    _annos.remove(_selectedAnno)
+                    _selectedAnno = -1
+                    _hint = "已删除标注"
+                    SDL3.markFrameRedraw(); return true
                 }
             }
             // 右键：重置选区或退出
@@ -417,6 +441,24 @@ func doScreenshot() {
                     _annos[_dragAnno].tx = _mx - _dragOffX
                     _annos[_dragAnno].ty = _my - _dragOffY
                 }
+                // ★ 2026-12-22：文字大小调整（拖拽右下角手柄）
+                if _resizingText and _resizeTextIdx >= 0 {
+                    var[float, float, float, float](bx, by, bw, bh) = _getTextBounds(_resizeTextIdx, fontList)
+                    float cx = bx + bw * 0.5; float cy = by + bh * 0.5
+                    float dx = _mx - cx; float dy = _my - cy
+                    float curDist = maths.sqrt(dx*dx + dy*dy)
+                    // 比例缩放：当前距离 / 起始距离 × 起始字号
+                    if _resizeStartDist > 1.0 {
+                        float ratio = curDist / _resizeStartDist
+                        int newSize = _int(_resizeStartSize * ratio)
+                        // 限制字号范围 8~64
+                        if newSize < 8 { newSize = 8 }
+                        if newSize > 64 { newSize = 64 }
+                        _annos[_resizeTextIdx].fontSize = newSize
+                        _annos[_resizeTextIdx].boundsKey = ""  // 清除包围盒缓存
+                        _hint = "字号: " + _str(newSize)
+                    }
+                }
                 // 文字模式悬停检测
                 if _ready and _selDone and _mode == MODE_TEXT and not _texting and _dragAnno < 0 {
                     _hoverAnno = _findTextAnnoAt(_mx, _my, fontList)
@@ -442,9 +484,12 @@ func doScreenshot() {
                         case 7 { _mode = MODE_HIGHLIGHT; _hint = "拖拽荧光笔" }
                         case 8 { _undo() }
                         case 9 { _redo() }
-                        case 10 { _doSave(fontList); return false }  // 保存后直接退出，避免 run() 后再存一次
+                        case 10 { _doSave(fontList, win); _hint = "选择保存位置"; return true }  // 弹出保存对话框，不退出
                         case 11 { _doCopy(fontList); _hint = "已复制到剪贴板" }
-                        case 12 { _saveReq = true; return false }   // 退出：有选区则自动保存
+                        case 12 {
+                            // ★ 2026-12-22：与 Ctrl+Shift+Q 行为一致，弹出确认框再退出
+                            if _runUiDialog("ui/exit.ui") == "ok" { return false }
+                        }
                         case 13:18 {
                             _curColor = _colorList[btn - 13]
                             _hint = "颜色: " + _colorNames[btn - 13]
@@ -470,6 +515,20 @@ func doScreenshot() {
                 if _selDone and _mode != MODE_NONE {
                     // 文字模式：先检查是否点击了已有文字
                     if _mode == MODE_TEXT {
+                        // ★ 2026-12-22：优先检查右下角调整手柄（拖动改变字号大小）
+                        if _selectedAnno >= 0 and _textResizeHandleAt(_selectedAnno, _mx, _my, fontList) {
+                            _pushUndo()
+                            _resizingText = true; _resizeTextIdx = _selectedAnno
+                            _resizeStartSize = _annos[_selectedAnno].fontSize
+                            // 计算鼠标到文字中心的距离作为起始参考
+                            var[float, float, float, float](bx, by, bw, bh) = _getTextBounds(_selectedAnno, fontList)
+                            float cx = bx + bw * 0.5; float cy = by + bh * 0.5
+                            float dx = _mx - cx; float dy = _my - cy
+                            _resizeStartDist = maths.sqrt(dx*dx + dy*dy)
+                            _hint = "拖动调整字号大小"
+                            _leftDown = true
+                            SDL3.markFrameRedraw(); return true
+                        }
                         int hitIdx = _findTextAnnoAt(_mx, _my, fontList)
                         if hitIdx >= 0 {
                             int now = SDL3.getTicks()
@@ -494,17 +553,19 @@ func doScreenshot() {
                                 _lastClickTime = -9999; _lastClickIdx = -1
                                 SDL3.markFrameRedraw(); return true
                             }
-                            // 单击：开始拖拽（移动前压栈，Ctrl+Z 能回到原位）
+                            // 单击：选中文字标注（显示虚线框高亮），开始拖拽
                             _pushUndo()
+                            _selectedAnno = hitIdx
                             _lastClickTime = now; _lastClickIdx = hitIdx
                             _dragAnno = hitIdx
                             _dragOffX = _mx - _annos[hitIdx].tx
                             _dragOffY = _my - _annos[hitIdx].ty
                             _leftDown = true
-                            _hint = "拖拽移动文字，双击编辑"
+                            _hint = "拖拽移动文字，双击编辑，Delete 删除"
                             SDL3.markFrameRedraw(); return true
                         }
-                        // 点击空白处：新建文字输入
+                        // 点击空白处：取消选中，新建文字输入
+                        _selectedAnno = -1
                         _textX = _mx; _textY = _my
                         _texting = true; _textStr = ""; _drawing = false
                         _hint = "输入文字(字号" + _sizeNames[_curSizeIdx] + ")，Enter换行，点击其他位置确认"
@@ -538,6 +599,12 @@ func doScreenshot() {
                 if _resizing {
                     _resizing = false; _rsCorner = -1
                     _updateToolbarPos(); _hint = ""; SDL3.markFrameRedraw()
+                    return true
+                }
+                // ★ 2026-12-22：结束文字大小调整
+                if _resizingText {
+                    _resizingText = false; _resizeTextIdx = -1
+                    _hint = ""; SDL3.markFrameRedraw()
                     return true
                 }
                 // 结束文字拖拽
@@ -679,9 +746,12 @@ func doScreenshot() {
             }
 
             // 放大镜：选区/绘制/文字编辑中，或鼠标在工具栏、四角手柄、文字标注上时一律不画
+            // ★ 2026-12-22：选区完成后鼠标在选区内也不画放大镜（避免遮挡标注操作）
             if not _drawing and not _texting and not _overToolbar(_mx, _my)
                and _handleAt(_mx, _my) < 0 and _hoverAnno < 0 {
-                _drawMagnifier(ren)
+                var[float, float, float, float](mrX, mrY, mrW, mrH) = getRect()
+                bool inSel = _selDone and _mx >= mrX and _mx <= mrX + mrW and _my >= mrY and _my <= mrY + mrH
+                if not inSel { _drawMagnifier(ren) }
             }
 
             // 工具栏
@@ -695,6 +765,9 @@ func doScreenshot() {
                 if font.ok { ren.drawText(font, _hint, 10.0, _float(_sh)-21, #FFFFFFFF) }
             }
 
+            // ★ 2026-12-22：检查文件保存对话框结果
+            _checkSaveResult()
+
             // 延迟就绪：渲染 5 帧后才接受鼠标操作，确保残留事件被消费
             _frameCount = _frameCount + 1
             if _frameCount >= 5 { _ready = true }
@@ -704,8 +777,17 @@ func doScreenshot() {
     )
 
     if _texting { SDL3.stopTextInput(win.getHandle()) }
+    // ★ 2026-12-22：如果有待保存的裁剪结果，直接保存到桌面（退出时不再弹对话框）
+    if _pendingCrop != null {
+        Ptr[u8] sf = SDL3.createSurfaceFromRaw(_pendingW, _pendingH, SDL3.PIXELFORMAT_ARGB8888, _pendingCrop, _pendingDp)
+        if sf != null {
+            string p = dirs.join(_homedir(), "Desktop", "screenshot_" + times.format(times.now(), "%Y%m%d_%H%M%S") + ".png")
+            if SDL3.saveImagePNG(sf, p) { print("[保存] " + p) }
+            SDL3.destroySurface(sf)
+        }
+        ffi.free(_pendingCrop); _pendingCrop = null
+    }
     for fontList to f { if f.ok { SDL3.releaseFont(f) } }
-    if _saveReq and hasSel() { _doSave(fontList) }
     // 销毁纹理资源
     if tex != null { SDL3.destroyTexture(tex); tex = null }
     if _magTex != null { SDL3.destroyTexture(_magTex); _magTex = null }
@@ -722,9 +804,10 @@ func doScreenshot() {
     _penPts.clear()
     _textCursorBlink = 0
     _curColor = _colorRed; _curSizeIdx = 1
-    _hoverAnno = -1; _dragAnno = -1
+    _hoverAnno = -1; _dragAnno = -1; _selectedAnno = -1
     _lastClickTime = -9999; _lastClickIdx = -1
     _editAnnoIdx = -1
+    _resizingText = false; _resizeTextIdx = -1
 }
 
 // 获取指定字号的 Font
@@ -811,6 +894,17 @@ func _getTextBounds(int idx, Array[Font] fontList): [float, float, float, float]
     float totalH = lines.len() * _float(tf.height)
     a.cachedMaxW = maxW; a.cachedTotalH = totalH; a.boundsKey = key
     return a.tx, a.ty, maxW, totalH
+}
+
+// 检查鼠标是否在文字标注的右下角调整手柄上（手柄 12x12，位于包围盒右下角）
+func _textResizeHandleAt(int idx, float x, float y, Array[Font] fontList): bool {
+    if idx < 0 or idx >= _annos.len() { return false }
+    if _annos[idx].type != MODE_TEXT or _annos[idx].text.len() == 0 { return false }
+    var[float, float, float, float](bx, by, bw, bh) = _getTextBounds(idx, fontList)
+    // 手柄中心在包围盒右下角
+    float hx = bx + bw; float hy = by + bh
+    // 手柄 12x12，容差 4px
+    return x >= hx - 6.0 and x <= hx + 10.0 and y >= hy - 6.0 and y <= hy + 10.0
 }
 
 // 查找鼠标位置下的文字标注索引（从上层开始查找，后添加的优先）
@@ -944,6 +1038,59 @@ func _renderAnnos(Renderer ren, Array[Font] fontList) {
                 ren.setBlendMode(0)
             }
         }
+    }
+    // ★ 选中标注高亮虚线框（Delete 键删除提示）+ 文字标注右下角调整手柄
+    if _selectedAnno >= 0 and _selectedAnno < _annos.len() {
+        AnnoItem sa = _annos[_selectedAnno]
+        ren.setBlendMode(1); ren.setColor(#FFFFFFC8)
+        if sa.type == MODE_TEXT and sa.text.len() > 0 {
+            var[float, float, float, float](bx, by, bw, bh) = _getTextBounds(_selectedAnno, fontList)
+            _drawDashedRect(ren, bx - 3.0, by - 3.0, bw + 6.0, bh + 6.0)
+            // ★ 右下角调整手柄（12x12 白色方块，可拖动改变字号）
+            float hx = bx + bw; float hy = by + bh
+            ren.setColor(#FFFFFFE0)
+            ren.fillRect(hx - 4.0, hy - 4.0, 8.0, 8.0)
+            ren.setColor(#000000A0)
+            ren.drawRect(hx - 4.0, hy - 4.0, 8.0, 8.0)
+        }
+        else {
+            var[float, float, float, float](ax, ay, aw, ah) = _annoRect(sa)
+            _drawDashedRect(ren, ax - 3.0, ay - 3.0, aw + 6.0, ah + 6.0)
+        }
+        ren.setBlendMode(0)
+    }
+}
+
+// 绘制虚线矩形（每段 6px 实线 + 4px 空白）
+func _drawDashedRect(Renderer ren, float x, float y, float w, float h) {
+    float dashLen = 6.0; float gapLen = 4.0; float seg = dashLen + gapLen
+    // 上边
+    float cx = x
+    while cx < x + w {
+        float ex = if cx + dashLen < x + w then cx + dashLen else x + w
+        ren.drawLine(cx, y, ex, y)
+        cx = cx + seg
+    }
+    // 下边
+    cx = x
+    while cx < x + w {
+        float ex = if cx + dashLen < x + w then cx + dashLen else x + w
+        ren.drawLine(cx, y + h, ex, y + h)
+        cx = cx + seg
+    }
+    // 左边
+    float cy = y
+    while cy < y + h {
+        float ey = if cy + dashLen < y + h then cy + dashLen else y + h
+        ren.drawLine(x, cy, x, ey)
+        cy = cy + seg
+    }
+    // 右边
+    cy = y
+    while cy < y + h {
+        float ey = if cy + dashLen < y + h then cy + dashLen else y + h
+        ren.drawLine(x + w, cy, x + w, ey)
+        cy = cy + seg
     }
 }
 
@@ -1255,20 +1402,43 @@ func _cropPixels(Array[Font] fontList): Dict? {
 
 // ==== 像素缓冲区绘制辅助已拆到 screenshot_draw.leno（本文件不再重复）====
 
-// ==== 保存 ====
-func _doSave(Array[Font] fontList) {
+// ==== 保存（★ 2026-12-22：弹出文件保存对话框让用户选路径）====
+func _doSave(Array[Font] fontList, Window win) {
     var c = _cropPixels(fontList)
     if c == null { return }
     Ptr[u8] cp = c["pixels"] as Ptr[u8]
     int w = _int(c["w"]); int h = _int(c["h"]); int dp = _int(c["dp"])
-    Ptr[u8] sf=SDL3.createSurfaceFromRaw(w,h,SDL3.PIXELFORMAT_ARGB8888,cp,dp)
-    if sf!=null {
-        var p=dirs.join(_homedir(),"Desktop","screenshot_"+times.format(times.now(),"%Y%m%d_%H%M%S")+".png")
-        if SDL3.saveImagePNG(sf,p) { print("[保存] "+p) }
-        else { print("[保存] 失败: "+SDL3.getError()) }
+    // 保存裁剪结果，等对话框回调后写入
+    _pendingCrop = cp
+    _pendingW = w; _pendingH = h; _pendingDp = dp
+    _saveDialogPath = ""
+    // 弹出文件保存对话框
+    _saveDialogActive = true
+    SDL3.showSaveFileDialog(win, func(Array[string] paths, int filter) {
+        if paths.len() > 0 { _saveDialogPath = paths[0] }
+        _saveDialogActive = false
+    }, {
+        filters: [{name: "PNG 图片", pattern: "*.png"}, {name: "所有文件", pattern: "*.*"}],
+        default_location: dirs.join(_homedir(), "Desktop")
+    })
+}
+
+// 检查保存对话框结果，如果用户选了路径则写入 PNG
+func _checkSaveResult() {
+    if _saveDialogActive { return }
+    if _pendingCrop == null { return }
+    if _saveDialogPath.len() == 0 {
+        // 用户取消，释放裁剪像素
+        ffi.free(_pendingCrop); _pendingCrop = null
+        return
+    }
+    Ptr[u8] sf = SDL3.createSurfaceFromRaw(_pendingW, _pendingH, SDL3.PIXELFORMAT_ARGB8888, _pendingCrop, _pendingDp)
+    if sf != null {
+        if SDL3.saveImagePNG(sf, _saveDialogPath) { print("[保存] " + _saveDialogPath) }
+        else { print("[保存] 失败: " + SDL3.getError()) }
         SDL3.destroySurface(sf)
     }
-    ffi.free(cp)
+    ffi.free(_pendingCrop); _pendingCrop = null
 }
 
 // ==== 复制到剪贴板（★ 2026-10-01 跨平台）====
